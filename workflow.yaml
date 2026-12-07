@@ -1,0 +1,2 @@
+- name: Google Apps Script Clasp Action
+  uses: lucienve/clasp-action@v1.2.3

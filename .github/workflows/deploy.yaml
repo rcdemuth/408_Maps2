@@ -1,0 +1,30 @@
+name: Deploy to Google Apps Script
+
+on:
+  push:
+    branches:
+      - main  # Change to your default branch if different
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Clasp Globally
+        run: npm install -g @google/clasp
+
+      - name: Authenticate Clasp
+        run: |
+          # Write the full JSON content of the secret directly to the clasprc file
+          echo '${{ secrets.CLASPRC_JSON }}' > ~/.clasprc.json
+
+      - name: Push Code to Google Apps Script
+        run: clasp push --force
