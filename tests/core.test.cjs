@@ -1851,10 +1851,13 @@ test("uses Primary Section 408 Folder ID, resolves all 55 WV counties across das
     assert.equal(noCounty.countyFolderName, "");
     assert.equal(foldersById.get(noCounty.id)._parentId, root._id);
 
-    // Index.html has removed Screen Another Project link
+    // Index.html has removed Screen Another Project link and includes batch sharing note
     const indexHtml = fs.readFileSync(path.join(__dirname, "..", "Index.html"), "utf8");
     assert.doesNotMatch(indexHtml, /Screen Another Project/);
     assert.doesNotMatch(indexHtml, /submit-another-link/);
+    assert.match(indexHtml, /id="batch-sharing-note"/);
+    assert.match(indexHtml, /KMZs should be placed in a Google Drive folder with visibility to all members of/i);
+    assert.match(indexHtml, /editable by anyone on the wv\.gov domain/i);
   } finally {
     if (hadDriveApp) context.DriveApp = origDriveApp;
     else delete context.DriveApp;

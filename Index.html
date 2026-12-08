@@ -240,6 +240,9 @@
 
             <section id="batch-mode-panel" class="hidden" aria-label="Google Sheet Batch Section 408 Screening">
                 <p>Run Section 408 screening across multiple rows in a Google Sheet. Each row runs in its own scheduled Apps Script execution timer to prevent timeouts and USACE server bursts. Drive folder links and error logs are written back to each row.</p>
+                <div id="batch-sharing-note" role="note" style="margin:12px 0 16px;padding:12px 14px;border:1px solid #cce3f0;border-radius:4px;background:#f0f7fb;color:#163b5c;font-size:14px;line-height:1.5;">
+                    <strong>Note:</strong> KMZs should be placed in a Google Drive folder with visibility to all members of <strong>WV.gov</strong>, and the Google Spreadsheet should be shared as <strong>editable by anyone on the wv.gov domain</strong>.
+                </div>
                 <form id="batch-sheet-form">
                     <label for="batch-sheet-url">
                         Google Sheet URL or Spreadsheet ID<span class="required">*</span>
