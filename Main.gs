@@ -5,7 +5,8 @@
 var NEPA_DEFAULT_SLIDES_TEMPLATE_ID = "13m1ZHqUspX9tNUPey1M-ICbAxT7ue4L7kTwBTrzO5CY";
 var NEPA_CONFIG = {
   outputFolderId: "",
-  parentFolderId: "15ytzBu4KBSmPav7BBOg1ke-AldNJenKV",
+  parentFolderId: "1FDVqpxH6MSIUdeFpA1Ykdw6XT_X10GQI",
+  workspaceShareDomain: "wv.gov",
   slidesTemplateId: NEPA_DEFAULT_SLIDES_TEMPLATE_ID,
   reportTemplateId: "1YJyxfNveDfjd9YJV0aQSaypfnfE6R2NwjA30F2171Hk",
   projectName: "Section 408 Screening",
@@ -29,6 +30,63 @@ var NEPA_PROJECT_TYPES = ["Bridge", "Small Structure", "Linear", "Other"];
 var NEPA_LRS_URL = "https://gis.transportation.wv.gov/arcgis/rest/services/Roads_And_Highways/Publication_LRS/MapServer/exts/LRSServer";
 var NEPA_LRS_NETWORK_LAYER_ID = 89;
 var NEPA_WVDOH_MEASURES_API_URL = "https://gis.transportation.wv.gov/api/measures/";
+var NEPA_WV_COUNTY_FOLDERS = {
+  "01": "01-Barbour",
+  "02": "02-Berkeley",
+  "03": "03-Boone",
+  "04": "04-Braxton",
+  "05": "05-Brooke",
+  "06": "06-Cabell",
+  "07": "07-Calhoun",
+  "08": "08-Clay",
+  "09": "09-Doddridge",
+  "10": "10-Fayette",
+  "11": "11-Gilmer",
+  "12": "12-Grant",
+  "13": "13-Greenbrier",
+  "14": "14-Hampshire",
+  "15": "15-Hancock",
+  "16": "16-Hardy",
+  "17": "17-Harrison",
+  "18": "18-Jackson",
+  "19": "19-Jefferson",
+  "20": "20-Kanawha",
+  "21": "21-Lewis",
+  "22": "22-Lincoln",
+  "23": "23-Logan",
+  "24": "24-McDowell",
+  "25": "25-Marion",
+  "26": "26-Marshall",
+  "27": "27-Mason",
+  "28": "28-Mercer",
+  "29": "29-Mineral",
+  "30": "30-Mingo",
+  "31": "31-Monongalia",
+  "32": "32-Monroe",
+  "33": "33-Morgan",
+  "34": "34-Nicholas",
+  "35": "35-Ohio",
+  "36": "36-Pendleton",
+  "37": "37-Pleasants",
+  "38": "38-Pocahontas",
+  "39": "39-Preston",
+  "40": "40-Putnam",
+  "41": "41-Raleigh",
+  "42": "42-Randolph",
+  "43": "43-Ritchie",
+  "44": "44-Roane",
+  "45": "45-Summers",
+  "46": "46-Taylor",
+  "47": "47-Tucker",
+  "48": "48-Tyler",
+  "49": "49-Upshur",
+  "50": "50-Wayne",
+  "51": "51-Webster",
+  "52": "52-Wetzel",
+  "53": "53-Wirt",
+  "54": "54-Wood",
+  "55": "55-Wyoming"
+};
 
 function getNepaLayer(name) {
   for (var i = 0; i < NEPA_CONFIG.layers.length; i++) {
@@ -704,9 +762,13 @@ function runNepaScreeningInternal_(request) {
 
     var outputFolderId = request.outputFolderId || NEPA_CONFIG.outputFolderId;
     var projectFolder = null;
-    if (!outputFolderId && analysis.stateProjectNumber) {
+    if (!outputFolderId && (analysis.stateProjectNumber || projectName)) {
       try {
-        projectFolder = createNepaProjectFolder(analysis.stateProjectNumber, NEPA_CONFIG.parentFolderId);
+        projectFolder = createNepaProjectFolder(
+          analysis.stateProjectNumber || projectName,
+          NEPA_CONFIG.parentFolderId,
+          { countyNames: analysis.metadata && analysis.metadata.countyNames }
+        );
         outputFolderId = projectFolder.id;
       } catch (error) {
         boundaryProcessing.warnings.push("Project folder was not created: " + (error.message || String(error)));
@@ -913,10 +975,106 @@ function sanitizeProjectFolderName(stateProjectNumber) {
   return name || "Section 408 Screening";
 }
 
-function createNepaProjectFolder(stateProjectNumber, parentFolderId) {
+function normalizeWvCountyKey_(name) {
+  return String(name || "")
+    .replace(/\s+county$/i, "")
+    .replace(/[^a-z0-9]/gi, "")
+    .toLowerCase();
+}
+
+function resolveWvCountyFolderName_(stateProjectNumber, fallbackCountyNames) {
+  var raw = String(stateProjectNumber || "").trim();
+  if (raw) {
+    var dashMatch = raw.match(/[-–—−\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/);
+    if (dashMatch && dashMatch.index > 0) {
+      var beforeFirstDash = raw.slice(0, dashMatch.index).trim();
+      var digitsMatch = beforeFirstDash.match(/(\d{2})$/);
+      if (digitsMatch && NEPA_WV_COUNTY_FOLDERS[digitsMatch[1]]) {
+        return NEPA_WV_COUNTY_FOLDERS[digitsMatch[1]];
+      }
+    }
+  }
+
+  if (Array.isArray(fallbackCountyNames) && fallbackCountyNames.length === 1) {
+    var targetKey = normalizeWvCountyKey_(fallbackCountyNames[0]);
+    if (targetKey) {
+      var codes = Object.keys(NEPA_WV_COUNTY_FOLDERS);
+      for (var i = 0; i < codes.length; i++) {
+        var folderName = NEPA_WV_COUNTY_FOLDERS[codes[i]];
+        var countyPart = folderName.replace(/^\d{2}-/, "");
+        if (normalizeWvCountyKey_(countyPart) === targetKey) {
+          return folderName;
+        }
+      }
+    }
+  }
+  return "";
+}
+
+function getOrCreateSection408CountyFolder_(parentFolderId, countyFolderName) {
+  if (!parentFolderId || !countyFolderName) return null;
+  var lock = null;
+  var hasLock = false;
+  if (typeof LockService !== "undefined" && LockService && typeof LockService.getScriptLock === "function") {
+    try {
+      lock = LockService.getScriptLock();
+      hasLock = Boolean(lock && typeof lock.tryLock === "function" && lock.tryLock(10000));
+    } catch (e) {
+      lock = null;
+      hasLock = false;
+    }
+  }
+  try {
+    var rootFolder = DriveApp.getFolderById(parentFolderId);
+    if (typeof rootFolder.getFoldersByName === "function") {
+      var existing = rootFolder.getFoldersByName(countyFolderName);
+      while (existing && typeof existing.hasNext === "function" && existing.hasNext()) {
+        var candidate = existing.next();
+        if (!candidate || (typeof candidate.isTrashed === "function" && candidate.isTrashed())) {
+          continue;
+        }
+        return candidate;
+      }
+    }
+    var created = rootFolder.createFolder(countyFolderName);
+    if (typeof shareDriveResourceWithDomain_ === "function") {
+      shareDriveResourceWithDomain_(created);
+    }
+    return created;
+  } finally {
+    if (hasLock && lock && typeof lock.releaseLock === "function") {
+      try {
+        lock.releaseLock();
+      } catch (e) {}
+    }
+  }
+}
+
+function createNepaProjectFolder(stateProjectNumber, parentFolderId, options) {
   var name = sanitizeProjectFolderName(stateProjectNumber);
-  var folder = parentFolderId
-    ? DriveApp.getFolderById(parentFolderId).createFolder(name)
-    : DriveApp.createFolder(name);
-  return { id: folder.getId(), url: folder.getUrl(), name: name };
+  var opts = options || {};
+  var countyFolderName = "";
+  var folder;
+  if (parentFolderId) {
+    var targetParent = null;
+    countyFolderName = resolveWvCountyFolderName_(stateProjectNumber, opts.countyNames);
+    if (countyFolderName) {
+      targetParent = getOrCreateSection408CountyFolder_(parentFolderId, countyFolderName);
+    }
+    if (!targetParent) {
+      targetParent = DriveApp.getFolderById(parentFolderId);
+    }
+    folder = targetParent.createFolder(name);
+  } else {
+    folder = DriveApp.createFolder(name);
+  }
+  if (typeof shareDriveResourceWithDomain_ === "function") {
+    shareDriveResourceWithDomain_(folder);
+  }
+  return {
+    id: folder.getId(),
+    url: folder.getUrl(),
+    name: name,
+    countyFolderName: countyFolderName || ""
+  };
 }

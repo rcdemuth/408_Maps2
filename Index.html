@@ -51,6 +51,17 @@
       .issues-card { text-align: left; padding: 16px 20px; border: 1px solid #f0c9c6; border-radius: 6px; background: #fff8f7; margin: 20px 0; color: #6e1a14; }
       .issues-card h3 { margin: 0 0 10px; font-size: 16px; color: #8d1a12; }
       .issues-card ul { margin: 0; padding-left: 20px; line-height: 1.5; }
+      .disclaimer-banner { margin: 12px 0 18px; padding: 10px 14px; border: 1px solid #d9a74a; border-radius: 4px; background: #fff8e6; color: #7c4500; font-weight: 700; font-size: 14px; }
+      .mode-tabs { display: flex; gap: 10px; margin: 16px 0 20px; border-bottom: 2px solid #dde6ed; padding-bottom: 10px; flex-wrap: wrap; }
+      .mode-tab { margin-top: 0; padding: 8px 16px; background: #eef3f6; color: #163b5c; border: 1px solid #c4d1db; }
+      .mode-tab.active { background: #155d86; color: #fff; border-color: #155d86; }
+      .batch-card { margin-top: 18px; padding: 18px; border: 1px solid #cce3f0; border-radius: 6px; background: #f8fafc; }
+      .batch-table-wrap { overflow-x: auto; margin-top: 14px; }
+      .batch-table { width: 100%; border-collapse: collapse; font-size: 13px; background: #fff; }
+      .batch-table th, .batch-table td { padding: 8px 10px; border: 1px solid #dce5ec; text-align: left; vertical-align: top; }
+      .batch-table th { background: #eef3f6; color: #163b5c; }
+      .batch-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+      .batch-actions button { margin-top: 0; }
       @-webkit-keyframes submission-spin { 0% { -webkit-transform: rotate(0deg); } 100% { -webkit-transform: rotate(360deg); } }
       @keyframes submission-spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
     </style>
@@ -58,8 +69,14 @@
     <body>
         <main id="form-page">
             <h1>Section 408 Screening Tool</h1>
-            <p>Submit your project information and ECZ boundary below. This tool repairs your ECZ geometry, lets you review it on a map, and generates your Section 408 screening report, Section 408 map, and PDFs.</p>
+            <p>Submit your project information and ECZ boundary below, or queue multiple projects from a Google Sheet. Generated Drive files and folders are shared for viewing within <strong>wv.gov</strong>.</p>
+            <div class="disclaimer-banner" role="note">DISCLAIMER: NO EMAILS ARE SENT FOR 408 SCREENINGS</div>
+            <div class="mode-tabs" role="tablist" aria-label="Screening mode">
+                <button id="tab-single-btn" type="button" class="mode-tab active" role="tab" aria-selected="true">Single Project Screening</button>
+                <button id="tab-batch-btn" type="button" class="mode-tab" role="tab" aria-selected="false">Batch via Google Sheet</button>
+            </div>
 
+            <div id="single-mode-panel">
             <form id="conversion-form">
                 <label for="project-name">
                     Project name<span class="required">*</span>
@@ -219,9 +236,56 @@
               <p>ECZs can be uploaded, drawn on a map, or defined via routing tools. ECZs should be submitted as polygons, except for Linear projects which can be submitted as lines or routes with a buffer distance of 5 meters or more.</p>
               <p>Once you confirm your repaired ECZ boundary, the app runs USACE Section 408 screening directly and displays links to the generated Section 408 report, Section 408 map, PDFs, and Drive folder.</p>
             </div>
+            </div>
+
+            <section id="batch-mode-panel" class="hidden" aria-label="Google Sheet Batch Section 408 Screening">
+                <p>Run Section 408 screening across multiple rows in a Google Sheet. Each row runs in its own scheduled Apps Script execution timer to prevent timeouts and USACE server bursts. Drive folder links and error logs are written back to each row.</p>
+                <form id="batch-sheet-form">
+                    <label for="batch-sheet-url">
+                        Google Sheet URL or Spreadsheet ID<span class="required">*</span>
+                    </label>
+                    <input id="batch-sheet-url" type="text" placeholder="https://docs.google.com/spreadsheets/d/..." required>
+                    <label for="batch-sheet-tab">Sheet tab name (optional; defaults to first sheet)</label>
+                    <input id="batch-sheet-tab" type="text" placeholder="Sheet1">
+                    <label for="batch-delay-seconds">Delay between scheduled row executions (seconds)</label>
+                    <input id="batch-delay-seconds" type="number" min="15" max="3600" value="45">
+                    <p class="hint">Minimum 15 seconds (defaults to 45 seconds). Once started, queued rows continue running via background timers even if you close this page.</p>
+                    <div class="batch-actions">
+                        <button id="batch-start-btn" type="submit">Start Scheduled Sheet Batch</button>
+                        <button id="batch-refresh-btn" type="button" style="background:#52616b;">Refresh Batch Status</button>
+                        <button id="batch-cancel-btn" type="button" class="hidden" style="background:#9c2219;">Cancel Active Batch</button>
+                    </div>
+                </form>
+                <div id="batch-status-box" role="status" aria-live="polite" style="margin-top:16px;padding:12px;border-radius:4px;background:#eef3f6;">No Google Sheet batch loaded.</div>
+                <div id="batch-progress-card" class="batch-card hidden">
+                    <div id="batch-summary-line" style="font-weight:700;color:#163b5c;"></div>
+                    <div id="batch-sheet-link-wrap" style="margin-top:6px;"></div>
+                    <div class="batch-table-wrap">
+                        <table class="batch-table">
+                            <thead>
+                                <tr>
+                                    <th>Row</th>
+                                    <th>Project</th>
+                                    <th>State #</th>
+                                    <th>Status</th>
+                                    <th>Outputs &amp; Error Log</th>
+                                </tr>
+                            </thead>
+                            <tbody id="batch-rows-body"></tbody>
+                        </table>
+                    </div>
+                </div>
+                <div class="batch-card" style="background:#fff;">
+                    <h3 style="margin:0 0 8px;color:#163b5c;font-size:16px;">Expected Google Sheet Columns</h3>
+                    <p class="hint" style="margin:0;color:#1f2933;">
+                        Include a header row with <strong>Project Name</strong>, <strong>Project Type</strong> (<em>Bridge</em>, <em>Small Structure</em>, <em>Linear</em>, or <em>Other</em>), <strong>State Number</strong>, optional <strong>Federal Number</strong>, optional <strong>Buffer Distance (m)</strong>, and a boundary column (<strong>Drive Link</strong>, <strong>Drive File ID</strong> for KML/KMZ/GeoJSON, <strong>Raw GeoJSON</strong>, or combined <strong>Boundary</strong>). Output columns (<strong>Section 408 Status</strong>, <strong>Drive Folder URL</strong>, <strong>Report URL</strong>, <strong>Map URL</strong>, <strong>Error Log URL</strong>, <strong>Errors</strong>, <strong>Last Updated</strong>) are automatically added and updated per row.
+                    </p>
+                </div>
+            </section>
         </main>
         <main id="confirm-page" class="hidden">
             <h1>Confirm ECZ &amp; Run Section 408 Screening</h1>
+            <div class="disclaimer-banner" role="note">DISCLAIMER: NO EMAILS ARE SENT FOR 408 SCREENINGS</div>
             <p>Please review your project details and the repaired ECZ boundary on the map before running Section 408 screening.</p>
             <div class="resizable-map" style="height:398px;margin:16px 0px;">
               <div id="confirm-map" aria-label="ECZ preview map" style="width:100%;height:100%;box-sizing:border-box;border:1px solid rgb(154, 169, 181);border-radius:4px;"></div>
@@ -266,6 +330,7 @@
             <div id="submission-indicator" class="submission-indicator pending" aria-hidden="true"></div>
             <div role="status" aria-live="polite" aria-atomic="true">
                 <h1 id="submission-heading" class="submission-heading pending">Running Section 408 Screening...</h1>
+                <div class="disclaimer-banner" role="note" style="max-width:580px;margin:0 auto 14px;">DISCLAIMER: NO EMAILS ARE SENT FOR 408 SCREENINGS</div>
                 <p id="submission-wait-warning" class="submission-warning">Do not close this page until Section 408 screening finishes.</p>
                 <p id="submission-status" style="font-size:16px;line-height:1.6;max-width:580px;margin:0px auto 20px;">Your Section 408 report and map are being generated. You can download your repaired ECZ now.</p>
                 <p id="screening-status" class="screening-status hidden"></p>
@@ -286,9 +351,6 @@
                     <a id="download-kmz-link" download="Repaired_ECZ.kmz" href="#" style="display:inline-block;color:#fff;text-decoration:none;border-radius:4px;font-weight:700;background:rgb(21, 93, 134);padding:10px 22px;">Download KMZ</a>
                 </div>
             </div>
-            <p style="font-size:15px;margin-top:24px;">
-                <a id="submit-another-link" href="#" target="_top" style="color:#155d86;font-weight:700;text-decoration:underline;">Screen Another Project</a>
-            </p>
         </main>
         <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
         <script src="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.js"></script>
@@ -1106,27 +1168,175 @@
         window.scrollTo(0, 0);
       });
 
-      var submitAnotherLink = document.getElementById("submit-another-link");
-      if (submitAnotherLink) {
-        submitAnotherLink.addEventListener("click", function(e) {
-          if (this.href && this.href !== "#" && !this.href.endsWith("#")) {
-            return;
-          }
-          e.preventDefault();
-          window.location.reload();
-        });
+      /* ── Google Sheet Scheduled Batch Mode ── */
+      var tabSingleBtn = document.getElementById("tab-single-btn");
+      var tabBatchBtn = document.getElementById("tab-batch-btn");
+      var singleModePanel = document.getElementById("single-mode-panel");
+      var batchModePanel = document.getElementById("batch-mode-panel");
+      var batchPollTimer = null;
+
+      function switchScreeningMode_(mode) {
+        var isBatch = mode === "batch";
+        singleModePanel.classList.toggle("hidden", isBatch);
+        batchModePanel.classList.toggle("hidden", !isBatch);
+        tabSingleBtn.classList.toggle("active", !isBatch);
+        tabBatchBtn.classList.toggle("active", isBatch);
+        tabSingleBtn.setAttribute("aria-selected", isBatch ? "false" : "true");
+        tabBatchBtn.setAttribute("aria-selected", isBatch ? "true" : "false");
+        if (isBatch) {
+          refreshBatchStatus_();
+        } else {
+          window.setTimeout(function() { map.invalidateSize(); }, 0);
+        }
       }
-      if (window.google && google.script && google.script.url && google.script.url.getLocation) {
-        google.script.url.getLocation(function(loc) {
-          if (loc && loc.url) {
-            var link = document.getElementById("submit-another-link");
-            if (link) link.href = loc.url;
-          }
-        });
-      } else if (window.location && window.location.href) {
-        var link = document.getElementById("submit-another-link");
-        if (link) link.href = window.location.href;
+
+      tabSingleBtn.addEventListener("click", function() { switchScreeningMode_("single"); });
+      tabBatchBtn.addEventListener("click", function() { switchScreeningMode_("batch"); });
+
+      function showBatchStatus_(message, kind) {
+        var box = document.getElementById("batch-status-box");
+        box.textContent = message;
+        box.style.background = kind === "error" ? "#fff0ef" : (kind === "success" ? "#edf8f0" : "#eef3f6");
+        box.style.color = kind === "error" ? "#8d1a12" : (kind === "success" ? "#185c2e" : "#1f2933");
       }
+
+      function renderBatchState_(batch) {
+        var card = document.getElementById("batch-progress-card");
+        var cancelBtn = document.getElementById("batch-cancel-btn");
+        if (!batch) {
+          card.classList.add("hidden");
+          cancelBtn.classList.add("hidden");
+          if (batchPollTimer) { clearInterval(batchPollTimer); batchPollTimer = null; }
+          return;
+        }
+        card.classList.remove("hidden");
+        var counts = batch.counts || {};
+        document.getElementById("batch-summary-line").textContent =
+          "Batch " + batch.status + " — " + (counts.complete || 0) + " complete, " +
+          (counts.warnings || 0) + " warnings, " + (counts.error || 0) + " errors, " +
+          ((counts.queued || 0) + (counts.running || 0)) + " remaining (of " + (counts.total || 0) + " rows)";
+
+        var sheetWrap = document.getElementById("batch-sheet-link-wrap");
+        sheetWrap.textContent = "";
+        if (isSafeHttpUrl_(batch.spreadsheetUrl)) {
+          var sLink = document.createElement("a");
+          sLink.href = batch.spreadsheetUrl;
+          sLink.target = "_blank";
+          sLink.rel = "noopener noreferrer";
+          sLink.textContent = "Open Google Sheet: " + (batch.spreadsheetName || batch.sheetName || "Spreadsheet");
+          sLink.style.color = "#155d86";
+          sLink.style.fontWeight = "700";
+          sheetWrap.appendChild(sLink);
+        }
+
+        var tbody = document.getElementById("batch-rows-body");
+        tbody.textContent = "";
+        (batch.jobs || []).forEach(function(job) {
+          var tr = document.createElement("tr");
+          var tdRow = document.createElement("td"); tdRow.textContent = String(job.rowNumber); tr.appendChild(tdRow);
+          var tdName = document.createElement("td"); tdName.textContent = job.projectName || ""; tr.appendChild(tdName);
+          var tdState = document.createElement("td"); tdState.textContent = job.stateNumber || ""; tr.appendChild(tdState);
+          var tdStatus = document.createElement("td"); tdStatus.textContent = job.status || ""; tr.appendChild(tdStatus);
+          var tdLinks = document.createElement("td");
+          var linkSpecs = [
+            { label: "Drive Folder", url: job.folderUrl },
+            { label: "Report", url: job.reportUrl },
+            { label: "Map", url: job.mapUrl },
+            { label: "Error Log", url: job.errorLogUrl }
+          ];
+          linkSpecs.forEach(function(spec) {
+            if (!isSafeHttpUrl_(spec.url)) return;
+            var a = document.createElement("a");
+            a.href = spec.url;
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+            a.textContent = spec.label;
+            a.style.marginRight = "10px";
+            a.style.color = "#155d86";
+            a.style.fontWeight = "700";
+            tdLinks.appendChild(a);
+          });
+          if (job.errorSummary) {
+            var errDiv = document.createElement("div");
+            errDiv.textContent = job.errorSummary;
+            errDiv.style.color = "#8d1a12";
+            errDiv.style.marginTop = "4px";
+            tdLinks.appendChild(errDiv);
+          }
+          tr.appendChild(tdLinks);
+          tbody.appendChild(tr);
+        });
+
+        var isRunning = batch.status === "RUNNING";
+        cancelBtn.classList.toggle("hidden", !isRunning);
+        if (isRunning && !batchPollTimer) {
+          batchPollTimer = window.setInterval(refreshBatchStatus_, 10000);
+        } else if (!isRunning && batchPollTimer) {
+          clearInterval(batchPollTimer);
+          batchPollTimer = null;
+        }
+      }
+
+      function refreshBatchStatus_() {
+        google.script.run
+          .withSuccessHandler(function(batch) {
+            renderBatchState_(batch);
+            if (!batch) {
+              showBatchStatus_("No Google Sheet batch is currently queued.");
+            } else if (batch.status === "RUNNING") {
+              showBatchStatus_("Scheduled timer batch is running in the background.");
+            } else if (batch.status === "COMPLETED") {
+              showBatchStatus_("Scheduled sheet batch finished. Review Drive folders and sheet links below.", "success");
+            } else {
+              showBatchStatus_("Batch status: " + batch.status);
+            }
+          })
+          .withFailureHandler(function(err) {
+            showBatchStatus_(err && err.message ? err.message : String(err), "error");
+          })
+          .getSection408SheetBatchStatus();
+      }
+
+      document.getElementById("batch-sheet-form").addEventListener("submit", function(event) {
+        event.preventDefault();
+        var startBtn = document.getElementById("batch-start-btn");
+        startBtn.disabled = true;
+        showBatchStatus_("Reading Google Sheet and scheduling Section 408 row timers...");
+        google.script.run
+          .withSuccessHandler(function(batch) {
+            startBtn.disabled = false;
+            renderBatchState_(batch);
+            showBatchStatus_("Batch queued (" + ((batch && batch.counts && batch.counts.total) || 0) +
+              " rows). Execution timer initiated; Drive folder links will populate row-by-row.", "success");
+          })
+          .withFailureHandler(function(err) {
+            startBtn.disabled = false;
+            showBatchStatus_(err && err.message ? err.message : String(err), "error");
+          })
+          .startSection408SheetBatch({
+            spreadsheetUrlOrId: document.getElementById("batch-sheet-url").value.trim(),
+            sheetName: document.getElementById("batch-sheet-tab").value.trim(),
+            delaySeconds: document.getElementById("batch-delay-seconds").value
+          });
+      });
+
+      document.getElementById("batch-refresh-btn").addEventListener("click", function() {
+        showBatchStatus_("Refreshing batch status...");
+        refreshBatchStatus_();
+      });
+
+      document.getElementById("batch-cancel-btn").addEventListener("click", function() {
+        showBatchStatus_("Cancelling scheduled batch triggers...");
+        google.script.run
+          .withSuccessHandler(function(batch) {
+            renderBatchState_(batch);
+            showBatchStatus_("Active batch cancelled.", "error");
+          })
+          .withFailureHandler(function(err) {
+            showBatchStatus_(err && err.message ? err.message : String(err), "error");
+          })
+          .cancelSection408SheetBatch();
+      });
     </script>
     </body>
 </html>

@@ -150,7 +150,9 @@ function getSection408MapDistricts_(analysis) {
   }
   return section408Result.districts.filter(function(district) {
     var errors = district && district.errors || [];
-    return district && district.name && errors.length === 0;
+    var name = district && district.name;
+    var hasProtocolLayers = name === "Huntington" || name === "Pittsburgh";
+    return district && name && district.hasMappingProtocol !== false && hasProtocolLayers && errors.length === 0;
   }).map(function(district) {
     return district.name;
   });
@@ -576,6 +578,9 @@ function createSection408SlidesMap(analysis, outputFolderId) {
     }
     if (outputFolderId && typeof moveDriveFileToFolder === "function") {
       moveDriveFileToFolder(copy.getId(), outputFolderId);
+    }
+    if (typeof shareDriveResourceWithDomain_ === "function") {
+      shareDriveResourceWithDomain_(copy);
     }
     return {
       id: copy.getId(),

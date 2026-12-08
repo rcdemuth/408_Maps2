@@ -157,6 +157,10 @@ function buildNepaGoogleDoc_(analysis, outputFolderId, options) {
     }
   }
 
+  if (typeof shareDriveResourceWithDomain_ === "function") {
+    shareDriveResourceWithDomain_(reportFile);
+  }
+
   return {
     id: docId,
     url: "https://docs.google.com/document/d/" + docId + "/edit",
@@ -739,8 +743,29 @@ function appendReportLayerResult(builder, result, options) {
   appendFeatureDetails(builder, result);
 }
 
+function formatSection408DistanceSuffix_(feature) {
+  if (!feature || typeof feature.distanceMiles !== "number" || !isFinite(feature.distanceMiles)) {
+    return "";
+  }
+  return " - " + Math.max(0, feature.distanceMiles).toFixed(2) + " miles";
+}
+
+function getMinimumSection408DistanceMiles_(features) {
+  var minDistance = null;
+  (features || []).forEach(function(feature) {
+    if (!feature || typeof feature.distanceMiles !== "number" || !isFinite(feature.distanceMiles)) return;
+    var val = Math.max(0, feature.distanceMiles);
+    if (minDistance === null || val < minDistance) minDistance = val;
+  });
+  return minDistance;
+}
+
 function appendSection408Report_(builder, result, options) {
   appendReportResultHeading(builder, "Section 408 - USACE", result.status, 0);
+  builder.addParagraph(
+    "DISCLAIMER: NO EMAILS ARE SENT FOR 408 SCREENINGS",
+    "NORMAL_TEXT", 10, true, { indentStart: 14.4 }
+  );
   if (result.status === "ERROR") {
     builder.addParagraph(
       "CHECK MANUALLY: Section 408 screening is incomplete. " + reportErrorMessage(result.error),
@@ -751,6 +776,25 @@ function appendSection408Report_(builder, result, options) {
     var matches = district.matches || [];
     var errors = district.errors || [];
     builder.addParagraph(district.name + " District", "NORMAL_TEXT", 10, true, { indentStart: 14.4 });
+    if (district.hasMappingProtocol === false) {
+      builder.addParagraph(
+        district.name + " District does not have a Section 408 mapping protocol. Mapping process skipped.",
+        "NORMAL_TEXT", 10, false, { indentStart: 14.4 }
+      );
+      if (district.email) {
+        builder.addParagraph(
+          "Send Section 408 coordination email to: " + district.email +
+            (district.contactNote ? " (" + district.contactNote + ")" : ""),
+          "NORMAL_TEXT", 10, false, { indentStart: 14.4 }
+        );
+      } else {
+        builder.addParagraph(
+          "Confirm the " + district.name + " District Section 408 email recipient via USACE HQ Section 408 (HQ-Section408@usace.army.mil).",
+          "NORMAL_TEXT", 10, false, { indentStart: 14.4 }
+        );
+      }
+      return;
+    }
     if (matches.length) {
       builder.addParagraph(
         "Features present within 5 miles. Send a letter to the " + district.name + " District.",
@@ -765,16 +809,25 @@ function appendSection408Report_(builder, result, options) {
             var group = parcelId === null || parcelId === undefined
               ? "" : String(parcelId).split("-")[0].trim();
             group = group || "Unknown (missing or invalid LANDPARCELIDPK)";
-            parcelGroups[group] = (parcelGroups[group] || 0) + 1;
+            if (!parcelGroups[group]) parcelGroups[group] = { count: 0, features: [] };
+            parcelGroups[group].count++;
+            parcelGroups[group].features.push(feature);
           });
           Object.keys(parcelGroups).sort().forEach(function(group) {
-            var count = parcelGroups[group];
-            builder.addBullet(group + ": " + count + (count === 1 ? " parcel" : " parcels"), 32.4, 23.4, 10);
+            var entry = parcelGroups[group];
+            var count = entry.count;
+            var minDist = getMinimumSection408DistanceMiles_(entry.features);
+            var distText = minDist !== null
+              ? (count === 1 ? " - " + minDist.toFixed(2) + " miles" : " - nearest " + minDist.toFixed(2) + " miles")
+              : "";
+            builder.addBullet(group + ": " + count + (count === 1 ? " parcel" : " parcels") + distText, 32.4, 23.4, 10);
           });
           return;
         }
         if (match.name === "NLD Public - Closure Structures" && match.features.length >= 5) {
-          builder.addBullet(match.features.length + " closure structures present", 32.4, 23.4, 10);
+          var minClosureDist = getMinimumSection408DistanceMiles_(match.features);
+          var closureDistText = minClosureDist !== null ? " - nearest " + minClosureDist.toFixed(2) + " miles" : "";
+          builder.addBullet(match.features.length + " closure structures present" + closureDistText, 32.4, 23.4, 10);
           return;
         }
         if (match.name === "NLD Public - Alignment Lines") {
@@ -800,7 +853,8 @@ function appendSection408Report_(builder, result, options) {
             value = value && typeof value === "object" ? JSON.stringify(value) : reportCellValue(value);
             return reportHeaderLabel(key) + ": " + value;
           });
-          builder.addBullet(details.length ? details.join("; ") : "Feature " + (index + 1), 32.4, 23.4, 10);
+          var baseLabel = details.length ? details.join("; ") : "Feature " + (index + 1);
+          builder.addBullet(baseLabel + formatSection408DistanceSuffix_(feature), 32.4, 23.4, 10);
         });
       });
     } else if (!errors.length) {
@@ -865,14 +919,19 @@ function appendSection408AlignmentLineCounts_(builder, features) {
       ? "Unknown"
       : String(rawType).trim().replace(/\s+/g, " ");
     var key = typeLabel.toLowerCase();
-    if (!counts[key]) counts[key] = { label: typeLabel, count: 0 };
+    if (!counts[key]) counts[key] = { label: typeLabel, count: 0, features: [] };
     counts[key].count++;
+    counts[key].features.push(feature);
   });
   Object.keys(counts)
     .sort(function(a, b) { return counts[a].label.localeCompare(counts[b].label); })
     .forEach(function(key) {
       var entry = counts[key];
-      builder.addBullet(entry.label + " - " + entry.count, 32.4, 23.4, 10);
+      var minDist = getMinimumSection408DistanceMiles_(entry.features);
+      var distText = minDist !== null
+        ? (entry.count === 1 ? " - " + minDist.toFixed(2) + " miles" : " - nearest " + minDist.toFixed(2) + " miles")
+        : "";
+      builder.addBullet(entry.label + " - " + entry.count + distText, 32.4, 23.4, 10);
     });
 }
 
@@ -895,7 +954,8 @@ function appendSection408GroupedCommunities_(builder, features, groupField, labe
     groupValues.forEach(function(value) {
       var label = value.replace(/\s+/g, " ").trim() || "—";
       var key = label.toLowerCase();
-      if (!groups[key]) groups[key] = { label: label, communities: Object.create(null) };
+      if (!groups[key]) groups[key] = { label: label, communities: Object.create(null), features: [] };
+      groups[key].features.push(feature);
       communityList.forEach(function(community) {
         var cleaned = String(community || "").replace(/\s+/g, " ").trim();
         if (!cleaned || cleaned === "—" || cleaned === "-") return;
@@ -913,7 +973,9 @@ function appendSection408GroupedCommunities_(builder, features, groupField, labe
         .map(function(communityKey) { return group.communities[communityKey]; })
         .sort(function(a, b) { return a.localeCompare(b); });
       var servingText = communities.length ? communities.join(", ") : "—";
-      builder.addBullet(labelPrefix + ": " + group.label + ", Serving - " + servingText, 32.4, 23.4, 10);
+      var minDist = getMinimumSection408DistanceMiles_(group.features);
+      var distText = minDist !== null ? " - nearest " + minDist.toFixed(2) + " miles" : "";
+      builder.addBullet(labelPrefix + ": " + group.label + ", Serving - " + servingText + distText, 32.4, 23.4, 10);
     });
 }
 
@@ -1181,6 +1243,57 @@ function reportTableInvisibleBorders() {
   };
 }
 
+function shareDriveResourceWithDomain_(resourceOrId, domain) {
+  var shareDomain = String(
+    domain || (typeof NEPA_CONFIG !== "undefined" && NEPA_CONFIG && NEPA_CONFIG.workspaceShareDomain) || "wv.gov"
+  ).trim();
+  if (!shareDomain || !resourceOrId) return { shared: false, domain: shareDomain };
+
+  var resourceId = typeof resourceOrId === "string"
+    ? resourceOrId
+    : (typeof resourceOrId.getId === "function" ? resourceOrId.getId() : "");
+  if (!resourceId) return { shared: false, domain: shareDomain };
+
+  if (typeof Drive !== "undefined" && Drive && Drive.Permissions &&
+      typeof Drive.Permissions.create === "function") {
+    try {
+      Drive.Permissions.create(
+        {
+          type: "domain",
+          role: "reader",
+          domain: shareDomain,
+          allowFileDiscovery: false
+        },
+        resourceId,
+        {
+          supportsAllDrives: true,
+          sendNotificationEmail: false
+        }
+      );
+      return { shared: true, domain: shareDomain, method: "Drive.Permissions.create" };
+    } catch (driveError) {
+      Logger.log("Drive.Permissions.create domain share warning for " + resourceId + ": " +
+        (driveError && driveError.message ? driveError.message : String(driveError)));
+    }
+  }
+
+  try {
+    var target = typeof resourceOrId === "string"
+      ? (DriveApp.getFileById(resourceId) || DriveApp.getFolderById(resourceId))
+      : resourceOrId;
+    if (target && typeof target.setSharing === "function" &&
+        typeof DriveApp !== "undefined" && DriveApp.Access && DriveApp.Permission) {
+      target.setSharing(DriveApp.Access.DOMAIN_WITH_LINK, DriveApp.Permission.VIEW);
+      return { shared: true, domain: shareDomain, method: "DriveApp.setSharing" };
+    }
+  } catch (driveAppError) {
+    Logger.log("DriveApp domain share warning for " + resourceId + ": " +
+      (driveAppError && driveAppError.message ? driveAppError.message : String(driveAppError)));
+  }
+
+  return { shared: false, domain: shareDomain };
+}
+
 function moveDriveFileToFolder(fileId, folderId) {
   if (!folderId) return;
   DriveApp.getFileById(fileId).moveTo(DriveApp.getFolderById(folderId));
@@ -1216,6 +1329,7 @@ function exportNepaFileAsPdf(file, outputFolderId) {
     ? DriveApp.getFolderById(outputFolderId).createFile(blob)
     : DriveApp.createFile(blob);
   if (!pdf || !pdf.getId()) throw new Error("Google Drive did not create the exported PDF.");
+  shareDriveResourceWithDomain_(pdf);
   Logger.log("Section 408 PDF exported: " + pdf.getName());
   return { id: pdf.getId(), url: pdf.getUrl(), name: pdf.getName() };
 }

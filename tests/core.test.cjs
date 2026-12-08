@@ -1744,3 +1744,122 @@ test("runSection408ScreeningWeb screens prepared GeoJSON and returns doc, map, P
     functionNames.forEach((name) => { context[name] = originals[name]; });
   }
 });
+
+test("uses Primary Section 408 Folder ID, resolves all 55 WV counties across dash types, and removes Screen Another Project link", () => {
+  assert.equal(context.NEPA_CONFIG.parentFolderId, "1FDVqpxH6MSIUdeFpA1Ykdw6XT_X10GQI");
+
+  const expectedCounties = [
+    ["01", "01-Barbour"], ["02", "02-Berkeley"], ["03", "03-Boone"], ["04", "04-Braxton"],
+    ["05", "05-Brooke"], ["06", "06-Cabell"], ["07", "07-Calhoun"], ["08", "08-Clay"],
+    ["09", "09-Doddridge"], ["10", "10-Fayette"], ["11", "11-Gilmer"], ["12", "12-Grant"],
+    ["13", "13-Greenbrier"], ["14", "14-Hampshire"], ["15", "15-Hancock"], ["16", "16-Hardy"],
+    ["17", "17-Harrison"], ["18", "18-Jackson"], ["19", "19-Jefferson"], ["20", "20-Kanawha"],
+    ["21", "21-Lewis"], ["22", "22-Lincoln"], ["23", "23-Logan"], ["24", "24-McDowell"],
+    ["25", "25-Marion"], ["26", "26-Marshall"], ["27", "27-Mason"], ["28", "28-Mercer"],
+    ["29", "29-Mineral"], ["30", "30-Mingo"], ["31", "31-Monongalia"], ["32", "32-Monroe"],
+    ["33", "33-Morgan"], ["34", "34-Nicholas"], ["35", "35-Ohio"], ["36", "36-Pendleton"],
+    ["37", "37-Pleasants"], ["38", "38-Pocahontas"], ["39", "39-Preston"], ["40", "40-Putnam"],
+    ["41", "41-Raleigh"], ["42", "42-Randolph"], ["43", "43-Ritchie"], ["44", "44-Roane"],
+    ["45", "45-Summers"], ["46", "46-Taylor"], ["47", "47-Tucker"], ["48", "48-Tyler"],
+    ["49", "49-Upshur"], ["50", "50-Wayne"], ["51", "51-Webster"], ["52", "52-Wetzel"],
+    ["53", "53-Wirt"], ["54", "54-Wood"], ["55", "55-Wyoming"]
+  ];
+  assert.equal(Object.keys(context.NEPA_WV_COUNTY_FOLDERS).length, 55);
+  for (const [code, folderName] of expectedCounties) {
+    assert.equal(context.resolveWvCountyFolderName_("S3" + code + "-19-1.00"), folderName);
+  }
+
+  // Treats all dash variants uniformly and extracts last 2 digits before first dash
+  assert.equal(context.resolveWvCountyFolderName_("U324\u201352-1.2"), "24-McDowell");
+  assert.equal(context.resolveWvCountyFolderName_("U324\u201452\u20141.2"), "24-McDowell");
+  assert.equal(context.resolveWvCountyFolderName_("S306\u221264-10.5"), "06-Cabell");
+  assert.equal(context.resolveWvCountyFolderName_("S355\uFF0D1-0.1"), "55-Wyoming");
+  assert.equal(context.resolveWvCountyFolderName_("S301 - 12.3"), "01-Barbour");
+  assert.equal(context.resolveWvCountyFolderName_("S399-1-0.0"), "");
+  assert.equal(context.resolveWvCountyFolderName_("S300-1-0.0"), "");
+  assert.equal(context.resolveWvCountyFolderName_("Bridge-Project", ["McDowell"]), "24-McDowell");
+  assert.equal(context.resolveWvCountyFolderName_("MultiCounty-1", ["Kanawha", "Putnam"]), "");
+
+  // Creates county subfolder when empty, skips trashed ones, reuses active county subfolder, and shares with wv.gov
+  const hadDriveApp = "DriveApp" in context;
+  const origDriveApp = context.DriveApp;
+  const hadDrive = "Drive" in context;
+  const origDrive = context.Drive;
+  try {
+    const foldersById = new Map();
+    const childrenByParent = new Map();
+    const permCreates = [];
+    let seq = 1;
+
+    function makeFolderNode(id, name, parentId, trashed = false) {
+      const node = {
+        _id: id,
+        _name: name,
+        _parentId: parentId,
+        _trashed: trashed,
+        getId: () => id,
+        getUrl: () => "https://drive.google.com/drive/folders/" + id,
+        isTrashed: () => node._trashed,
+        getFoldersByName: (searchName) => {
+          const matches = (childrenByParent.get(id) || []).filter((c) => c._name === searchName);
+          let idx = 0;
+          return {
+            hasNext: () => idx < matches.length,
+            next: () => matches[idx++]
+          };
+        },
+        createFolder: (childName) => {
+          const child = makeFolderNode("id-" + (seq++), childName, id, false);
+          if (!childrenByParent.has(id)) childrenByParent.set(id, []);
+          childrenByParent.get(id).push(child);
+          return child;
+        }
+      };
+      foldersById.set(id, node);
+      return node;
+    }
+
+    const root = makeFolderNode("1FDVqpxH6MSIUdeFpA1Ykdw6XT_X10GQI", "Primary408", null, false);
+    // Add a trashed 24-McDowell folder to ensure it is skipped and a fresh active one is created
+    const trashedMcDowell = makeFolderNode("trashed-mcdowell", "24-McDowell", root._id, true);
+    childrenByParent.set(root._id, [trashedMcDowell]);
+
+    context.DriveApp = {
+      Access: { DOMAIN_WITH_LINK: "DOMAIN_WITH_LINK" },
+      Permission: { VIEW: "VIEW" },
+      getFolderById: (id) => foldersById.get(id)
+    };
+    context.Drive = {
+      Permissions: {
+        create: (res, fileId, opts) => permCreates.push({ res, fileId, opts })
+      }
+    };
+
+    const first = context.createNepaProjectFolder("U324\u201452-1.0", context.NEPA_CONFIG.parentFolderId);
+    assert.equal(first.countyFolderName, "24-McDowell");
+    const activeMcDowellFolders = (childrenByParent.get(root._id) || []).filter((c) => c._name === "24-McDowell" && !c._trashed);
+    assert.equal(activeMcDowellFolders.length, 1);
+    assert.equal(foldersById.get(first.id)._parentId, activeMcDowellFolders[0]._id);
+
+    // Second project in McDowell County reuses active 24-McDowell folder
+    const second = context.createNepaProjectFolder("S324-16-2.0", context.NEPA_CONFIG.parentFolderId);
+    assert.equal(foldersById.get(second.id)._parentId, activeMcDowellFolders[0]._id);
+    assert.equal((childrenByParent.get(root._id) || []).filter((c) => c._name === "24-McDowell" && !c._trashed).length, 1);
+
+    // Non-county project falls back directly under Primary 408 folder
+    const noCounty = context.createNepaProjectFolder("S399-0-0.0", context.NEPA_CONFIG.parentFolderId);
+    assert.equal(noCounty.countyFolderName, "");
+    assert.equal(foldersById.get(noCounty.id)._parentId, root._id);
+
+    // Index.html has removed Screen Another Project link
+    const indexHtml = fs.readFileSync(path.join(__dirname, "..", "Index.html"), "utf8");
+    assert.doesNotMatch(indexHtml, /Screen Another Project/);
+    assert.doesNotMatch(indexHtml, /submit-another-link/);
+  } finally {
+    if (hadDriveApp) context.DriveApp = origDriveApp;
+    else delete context.DriveApp;
+    if (hadDrive) context.Drive = origDrive;
+    else delete context.Drive;
+  }
+});
+

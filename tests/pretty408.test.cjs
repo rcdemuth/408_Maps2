@@ -875,4 +875,109 @@ test("prefetchMapImageBatch_ excludes USACE /server/ MapServer exports from fetc
   assert.ok(fetchCalls.some((c) => c.url.startsWith("https://lrp.maps.arcgis.com/sharing/proxy?")));
 });
 
+test("skips Section 408 map creation for unmapped districts while mapping only supported districts", () => {
+  const h = createMapHarness();
+  const makeAnalysis = (districts) => ({
+    results: [{ name: "Section 408 - USACE", status: districts.some((d) => d.hasMappingProtocol === false) ? "NO MAPPING PROTOCOL" : "NO", districts }]
+  });
+
+  assert.equal(h.context.shouldCreateSection408Map(makeAnalysis([
+    { name: "Baltimore", hasMappingProtocol: false, matches: [], errors: [] }
+  ])), false);
+
+  assert.deepEqual(Array.from(h.context.getSection408MapDistricts_(makeAnalysis([
+    { name: "Huntington", hasMappingProtocol: true, matches: [], errors: [] },
+    { name: "Baltimore", hasMappingProtocol: false, matches: [], errors: [] }
+  ]))), ["Huntington"]);
+});
+
+test("shares generated folders, Doc reports, Slides maps, and PDFs for viewing across wv.gov", () => {
+  const h = createMapHarness();
+  const drivePermCalls = [];
+  const driveAppSharings = [];
+
+  h.context.Drive = {
+    Permissions: {
+      create(resource, fileId, opts) {
+        drivePermCalls.push({ resource, fileId, opts });
+      }
+    }
+  };
+  const subfoldersByParent = new Map();
+  function makeFolder(id, parentId) {
+    return {
+      getId: () => id,
+      getUrl: () => "https://drive.google.com/drive/folders/" + id,
+      getFoldersByName: (name) => {
+        const children = (subfoldersByParent.get(id) || []).filter((f) => f._name === name);
+        let idx = 0;
+        return {
+          hasNext: () => idx < children.length,
+          next: () => children[idx++]
+        };
+      },
+      createFolder: (name) => {
+        const child = makeFolder("folder-" + name, id);
+        child._name = name;
+        if (!subfoldersByParent.has(id)) subfoldersByParent.set(id, []);
+        subfoldersByParent.get(id).push(child);
+        return child;
+      },
+      createFile: (blob) => ({
+        getId: () => "pdf-id-1",
+        getUrl: () => "https://drive.google.com/file/d/pdf-id-1/view",
+        getName: () => blob.getName()
+      }),
+      setSharing: (access, perm) => driveAppSharings.push({ id, parentId, access, perm })
+    };
+  }
+  h.context.DriveApp.getFolderById = (id) => makeFolder(id, null);
+  h.context.DriveApp.Access = { DOMAIN_WITH_LINK: "DOMAIN_WITH_LINK" };
+  h.context.DriveApp.Permission = { VIEW: "VIEW" };
+
+  // 1. Folder sharing via createNepaProjectFolder (creates 20-Kanawha county subfolder + S320-1 inside it)
+  const folder = h.context.createNepaProjectFolder("S320-1", "parent-1");
+  assert.equal(folder.id, "folder-S320-1");
+  assert.equal(folder.countyFolderName, "20-Kanawha");
+  assert.equal((subfoldersByParent.get("folder-20-Kanawha") || []).length, 1);
+
+  // 2. PDF export sharing via exportNepaFileAsPdf
+  const origGetFileById = h.context.DriveApp.getFileById;
+  h.context.DriveApp.getFileById = (id) => {
+    const base = origGetFileById(id);
+    return Object.assign({}, base, {
+      getAs: () => ({
+        name: "Report.pdf",
+        getName: () => "Report.pdf",
+        setName(n) { this.name = n; },
+        getBytes: () => [1, 2, 3]
+      })
+    });
+  };
+  const pdf = h.context.exportNepaFileAsPdf({ id: "doc-1", name: "Report" }, "folder-S320-1");
+  assert.equal(pdf.id, "pdf-id-1");
+
+  assert.equal(drivePermCalls.length, 3);
+  assert.deepEqual(
+    drivePermCalls.map((c) => [c.fileId, c.resource.type, c.resource.role, c.resource.domain, c.opts.sendNotificationEmail]),
+    [
+      ["folder-20-Kanawha", "domain", "reader", "wv.gov", false],
+      ["folder-S320-1", "domain", "reader", "wv.gov", false],
+      ["pdf-id-1", "domain", "reader", "wv.gov", false]
+    ]
+  );
+
+  // 3. Reuses existing 20-Kanawha folder and falls back to DriveApp DOMAIN_WITH_LINK + VIEW when Drive advanced service is unavailable
+  delete h.context.Drive;
+  h.context.createNepaProjectFolder("S320-2", "parent-1");
+  assert.equal(driveAppSharings.length, 1);
+  assert.deepEqual(driveAppSharings[0], {
+    id: "folder-S320-2",
+    parentId: "folder-20-Kanawha",
+    access: "DOMAIN_WITH_LINK",
+    perm: "VIEW"
+  });
+});
+
+
 

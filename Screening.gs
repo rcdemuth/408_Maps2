@@ -2193,6 +2193,300 @@ function normalizeSection408District_(value) {
   return "";
 }
 
+function cleanUsaceDistrictName_(raw) {
+  var text = String(raw || "").trim().replace(/\s+/g, " ");
+  if (!text) return "";
+  text = text.replace(/\s+District$/i, "").trim();
+  return text ? titleCase(text) : "";
+}
+
+function resolveSection408District_(raw, symbol) {
+  var contacts = (typeof NEPA_LAYER_REGISTRY !== "undefined" && NEPA_LAYER_REGISTRY &&
+    NEPA_LAYER_REGISTRY.section408DistrictContacts) || {};
+  var rawText = String(raw || "").trim();
+  var symbolText = String(symbol || "").trim().toUpperCase();
+  if (!rawText && !symbolText) return null;
+
+  var mappedName = normalizeSection408District_(rawText) || normalizeSection408District_(symbolText);
+  if (mappedName) {
+    var mappedContact = contacts[mappedName] || {};
+    return {
+      name: mappedName,
+      symbol: mappedContact.symbol || (mappedName === "Huntington" ? "LRH" : "LRP"),
+      hasMappingProtocol: true,
+      email: mappedContact.email || "",
+      contactNote: mappedContact.contactNote || ""
+    };
+  }
+
+  var cleanedRaw = cleanUsaceDistrictName_(rawText);
+  var contactKeys = Object.keys(contacts);
+  for (var i = 0; i < contactKeys.length; i++) {
+    var entry = contacts[contactKeys[i]];
+    if (!entry) continue;
+    var entryUpperName = String(entry.name || contactKeys[i]).toUpperCase();
+    var entryUpperSymbol = String(entry.symbol || "").toUpperCase();
+    if ((cleanedRaw && cleanedRaw.toUpperCase() === entryUpperName) ||
+        (rawText && rawText.toUpperCase().indexOf(entryUpperName) !== -1) ||
+        (symbolText && entryUpperSymbol && symbolText === entryUpperSymbol)) {
+      return {
+        name: entry.name || contactKeys[i],
+        symbol: entry.symbol || symbolText,
+        hasMappingProtocol: entry.hasMappingProtocol === true,
+        email: entry.email || "",
+        contactNote: entry.contactNote || ""
+      };
+    }
+  }
+
+  var fallbackName = cleanedRaw || symbolText;
+  if (!fallbackName) return null;
+  return {
+    name: fallbackName,
+    symbol: symbolText,
+    hasMappingProtocol: false,
+    email: "",
+    contactNote: ""
+  };
+}
+
+function haversineMiles_(coordA, coordB) {
+  var toRad = Math.PI / 180;
+  var dLat = (coordB[1] - coordA[1]) * toRad;
+  var dLon = (coordB[0] - coordA[0]) * toRad;
+  var lat1 = coordA[1] * toRad;
+  var lat2 = coordB[1] * toRad;
+  var sinDLat = Math.sin(dLat / 2);
+  var sinDLon = Math.sin(dLon / 2);
+  var a = sinDLat * sinDLat + Math.cos(lat1) * Math.cos(lat2) * sinDLon * sinDLon;
+  var c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+  return 3958.761316 * c;
+}
+
+function pointToSegmentMiles_(pt, segA, segB) {
+  var ax = segA[0], ay = segA[1];
+  var bx = segB[0], by = segB[1];
+  var px = pt[0], py = pt[1];
+  var cosLat = Math.cos(((ay + by + py) / 3) * (Math.PI / 180));
+  if (Math.abs(cosLat) < 1e-6) cosLat = 1e-6;
+  var abx = (bx - ax) * cosLat;
+  var aby = by - ay;
+  var abLenSq = abx * abx + aby * aby;
+  if (abLenSq <= 1e-24) return haversineMiles_(pt, segA);
+  var apx = (px - ax) * cosLat;
+  var apy = py - ay;
+  var t = (apx * abx + apy * aby) / abLenSq;
+  if (t <= 0) return haversineMiles_(pt, segA);
+  if (t >= 1) return haversineMiles_(pt, segB);
+  var proj = [ax + t * (bx - ax), ay + t * (by - ay)];
+  return haversineMiles_(pt, proj);
+}
+
+function orient2d_(p, q, r) {
+  var val = (q[1] - p[1]) * (r[0] - q[0]) - (q[0] - p[0]) * (r[1] - q[1]);
+  if (Math.abs(val) <= 1e-13) return 0;
+  return val > 0 ? 1 : 2;
+}
+
+function onSegment2d_(p, q, r) {
+  return q[0] <= Math.max(p[0], r[0]) + 1e-12 && q[0] >= Math.min(p[0], r[0]) - 1e-12 &&
+    q[1] <= Math.max(p[1], r[1]) + 1e-12 && q[1] >= Math.min(p[1], r[1]) - 1e-12;
+}
+
+function segmentsIntersect2d_(p1, q1, p2, q2) {
+  if (Math.max(p1[0], q1[0]) < Math.min(p2[0], q2[0]) - 1e-12 ||
+      Math.max(p2[0], q2[0]) < Math.min(p1[0], q1[0]) - 1e-12 ||
+      Math.max(p1[1], q1[1]) < Math.min(p2[1], q2[1]) - 1e-12 ||
+      Math.max(p2[1], q2[1]) < Math.min(p1[1], q1[1]) - 1e-12) {
+    return false;
+  }
+  var o1 = orient2d_(p1, q1, p2);
+  var o2 = orient2d_(p1, q1, q2);
+  var o3 = orient2d_(p2, q2, p1);
+  var o4 = orient2d_(p2, q2, q1);
+  if (o1 !== o2 && o3 !== o4) return true;
+  if (o1 === 0 && onSegment2d_(p1, p2, q1)) return true;
+  if (o2 === 0 && onSegment2d_(p1, q2, q1)) return true;
+  if (o3 === 0 && onSegment2d_(p2, p1, q2)) return true;
+  if (o4 === 0 && onSegment2d_(p2, q1, q2)) return true;
+  return false;
+}
+
+function pointOnSegmentExact_(pt, segA, segB) {
+  return orient2d_(segA, pt, segB) === 0 && onSegment2d_(segA, pt, segB);
+}
+
+function pointInRing2d_(pt, ring) {
+  if (!Array.isArray(ring) || ring.length < 3) return false;
+  var inside = false;
+  for (var i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    var a = ring[i];
+    var b = ring[j];
+    if (pointOnSegmentExact_(pt, b, a)) return true;
+    var xi = a[0], yi = a[1];
+    var xj = b[0], yj = b[1];
+    var intersect = ((yi > pt[1]) !== (yj > pt[1])) &&
+      (pt[0] < ((xj - xi) * (pt[1] - yi)) / (yj - yi) + xi);
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function pointInPolygonRings2d_(pt, rings) {
+  if (!Array.isArray(rings) || !rings.length) return false;
+  if (!pointInRing2d_(pt, rings[0])) return false;
+  for (var h = 1; h < rings.length; h++) {
+    var hole = rings[h];
+    if (!Array.isArray(hole) || hole.length < 3) continue;
+    // On a hole boundary still counts as touching the polygon border
+    var onHoleBoundary = false;
+    for (var i = 0; i < hole.length - 1; i++) {
+      if (pointOnSegmentExact_(pt, hole[i], hole[i + 1])) {
+        onHoleBoundary = true;
+        break;
+      }
+    }
+    if (!onHoleBoundary && pointInRing2d_(pt, hole)) return false;
+  }
+  return true;
+}
+
+function extractDistancePrimitives_(geoJsonOrGeom, out) {
+  out = out || { points: [], segments: [], polygons: [] };
+  if (!geoJsonOrGeom) return out;
+  if (Array.isArray(geoJsonOrGeom.features)) {
+    for (var i = 0; i < geoJsonOrGeom.features.length; i++) {
+      extractDistancePrimitives_(geoJsonOrGeom.features[i], out);
+    }
+    return out;
+  }
+  if (geoJsonOrGeom.type === "Feature") {
+    return extractDistancePrimitives_(geoJsonOrGeom.geometry, out);
+  }
+  var geom = geoJsonOrGeom;
+  var type = geom.type;
+  var coords = geom.coordinates;
+  if (type === "GeometryCollection" && Array.isArray(geom.geometries)) {
+    for (var gi = 0; gi < geom.geometries.length; gi++) {
+      extractDistancePrimitives_(geom.geometries[gi], out);
+    }
+    return out;
+  }
+  if (type === "Point" && Array.isArray(coords) && coords.length >= 2) {
+    out.points.push([Number(coords[0]), Number(coords[1])]);
+  } else if (type === "MultiPoint" && Array.isArray(coords)) {
+    for (var pi = 0; pi < coords.length; pi++) {
+      if (Array.isArray(coords[pi]) && coords[pi].length >= 2) {
+        out.points.push([Number(coords[pi][0]), Number(coords[pi][1])]);
+      }
+    }
+  } else if (type === "LineString" && Array.isArray(coords)) {
+    for (var li = 0; li < coords.length; li++) {
+      var pt = coords[li];
+      if (!Array.isArray(pt) || pt.length < 2) continue;
+      var c = [Number(pt[0]), Number(pt[1])];
+      out.points.push(c);
+      if (li > 0 && Array.isArray(coords[li - 1]) && coords[li - 1].length >= 2) {
+        out.segments.push([[Number(coords[li - 1][0]), Number(coords[li - 1][1])], c]);
+      }
+    }
+  } else if (type === "MultiLineString" && Array.isArray(coords)) {
+    for (var mli = 0; mli < coords.length; mli++) {
+      extractDistancePrimitives_({ type: "LineString", coordinates: coords[mli] }, out);
+    }
+  } else if (type === "Polygon" && Array.isArray(coords)) {
+    var cleanRings = [];
+    for (var ri = 0; ri < coords.length; ri++) {
+      var ring = coords[ri];
+      if (!Array.isArray(ring) || !ring.length) continue;
+      var cleanRing = [];
+      for (var vi = 0; vi < ring.length; vi++) {
+        if (Array.isArray(ring[vi]) && ring[vi].length >= 2) {
+          var v = [Number(ring[vi][0]), Number(ring[vi][1])];
+          cleanRing.push(v);
+          out.points.push(v);
+        }
+      }
+      if (cleanRing.length >= 2) {
+        for (var si = 0; si < cleanRing.length - 1; si++) {
+          out.segments.push([cleanRing[si], cleanRing[si + 1]]);
+        }
+        var firstV = cleanRing[0];
+        var lastV = cleanRing[cleanRing.length - 1];
+        if (firstV[0] !== lastV[0] || firstV[1] !== lastV[1]) {
+          out.segments.push([lastV, firstV]);
+        }
+      }
+      if (cleanRing.length >= 3) cleanRings.push(cleanRing);
+    }
+    if (cleanRings.length) out.polygons.push(cleanRings);
+  } else if (type === "MultiPolygon" && Array.isArray(coords)) {
+    for (var mpi = 0; mpi < coords.length; mpi++) {
+      extractDistancePrimitives_({ type: "Polygon", coordinates: coords[mpi] }, out);
+    }
+  }
+  return out;
+}
+
+function computeGeoJsonBorderDistanceMiles_(projectGeoJson, featureGeometry) {
+  if (!projectGeoJson || !featureGeometry) return null;
+  var a = extractDistancePrimitives_(projectGeoJson);
+  var b = extractDistancePrimitives_(featureGeometry);
+  if ((!a.points.length && !a.segments.length) || (!b.points.length && !b.segments.length)) {
+    return null;
+  }
+
+  for (var ai = 0; ai < a.segments.length; ai++) {
+    var s1 = a.segments[ai];
+    for (var bi = 0; bi < b.segments.length; bi++) {
+      if (segmentsIntersect2d_(s1[0], s1[1], b.segments[bi][0], b.segments[bi][1])) {
+        return 0;
+      }
+    }
+  }
+
+  if (b.polygons.length) {
+    for (var ap = 0; ap < a.points.length; ap++) {
+      for (var bp = 0; bp < b.polygons.length; bp++) {
+        if (pointInPolygonRings2d_(a.points[ap], b.polygons[bp])) return 0;
+      }
+    }
+  }
+  if (a.polygons.length) {
+    for (var bpt = 0; bpt < b.points.length; bpt++) {
+      for (var apg = 0; apg < a.polygons.length; apg++) {
+        if (pointInPolygonRings2d_(b.points[bpt], a.polygons[apg])) return 0;
+      }
+    }
+  }
+
+  var minMiles = Infinity;
+  for (var i = 0; i < a.points.length; i++) {
+    var pa = a.points[i];
+    if (b.segments.length) {
+      for (var j = 0; j < b.segments.length; j++) {
+        var d1 = pointToSegmentMiles_(pa, b.segments[j][0], b.segments[j][1]);
+        if (d1 < minMiles) minMiles = d1;
+      }
+    } else {
+      for (var k = 0; k < b.points.length; k++) {
+        var d2 = haversineMiles_(pa, b.points[k]);
+        if (d2 < minMiles) minMiles = d2;
+      }
+    }
+  }
+  for (var bi2 = 0; bi2 < b.points.length; bi2++) {
+    var pb = b.points[bi2];
+    if (a.segments.length) {
+      for (var si2 = 0; si2 < a.segments.length; si2++) {
+        var d3 = pointToSegmentMiles_(pb, a.segments[si2][0], a.segments[si2][1]);
+        if (d3 < minMiles) minMiles = d3;
+      }
+    }
+  }
+  return isFinite(minMiles) ? Math.max(0, minMiles) : null;
+}
+
 function prepareSection408Execution_(project, districtResult, options) {
   options = options || {};
   var result = {
@@ -2211,11 +2505,19 @@ function prepareSection408Execution_(project, districtResult, options) {
     var properties = feature.properties || {};
     var raw = propertyValue(properties, "district");
     var symbol = propertyValue(properties, "symbol");
-    var name = normalizeSection408District_(raw) || normalizeSection408District_(symbol);
-    if (!name) {
+    var info = resolveSection408District_(raw, symbol);
+    if (!info) {
       unresolved.push(String(raw || symbol || "unknown district"));
-    } else if (!result.districts.some(function(district) { return district.name === name; })) {
-      result.districts.push({ name: name, matches: [], errors: [] });
+    } else if (!result.districts.some(function(district) { return district.name === info.name; })) {
+      result.districts.push({
+        name: info.name,
+        symbol: info.symbol || "",
+        hasMappingProtocol: info.hasMappingProtocol,
+        email: info.email || "",
+        contactNote: info.contactNote || "",
+        matches: [],
+        errors: []
+      });
     }
   });
   if (unresolved.length) {
@@ -2240,6 +2542,7 @@ function prepareSection408Execution_(project, districtResult, options) {
   var needsMurMetadataFetch = false;
 
   result.districts.forEach(function(district) {
+    if (district.hasMappingProtocol === false) return;
     var layers = district.name === "Huntington"
       ? NEPA_LAYER_REGISTRY.section408.huntington : NEPA_LAYER_REGISTRY.section408.pittsburgh;
     layers.forEach(function(layer) {
@@ -2313,7 +2616,8 @@ function buildSection408TargetTasks_(prep, keys) {
       }
       var queryTasks = arcGisProjectQueryTasks(target.layer, prep.project, {
         distanceMiles: 5,
-        outFields: outFields && outFields.join(",")
+        outFields: outFields && outFields.join(","),
+        returnGeometry: true
       });
       if (!queryTasks.length) throw new Error("No project geometries could be queried.");
       for (var qt = 0; qt < queryTasks.length; qt++) {
@@ -2348,7 +2652,7 @@ function runSection408Screening_(project, districtResult, prefetched) {
     } else {
       prep = prepareSection408Execution_(project, districtResult, { deferMurFetch: false });
       result = prep.result;
-      fetchedTasks = fetchArcGisQueryBatch(prep.staticTasks);
+      fetchedTasks = prep.staticTasks.length ? fetchArcGisQueryBatch(prep.staticTasks) : [];
     }
     var targets = prep.targets;
 
@@ -2374,7 +2678,14 @@ function runSection408Screening_(project, districtResult, prefetched) {
           var key = arcGisFeatureKey(feature);
           if (target.seen[key]) return;
           target.seen[key] = true;
-          target.features.push(arcGisFeatureToGeoJson(feature));
+          var geoFeature = arcGisFeatureToGeoJson(feature);
+          if (geoFeature && geoFeature.geometry) {
+            var borderDistance = computeGeoJsonBorderDistanceMiles_(prep.project, geoFeature.geometry);
+            if (typeof borderDistance === "number" && isFinite(borderDistance)) {
+              geoFeature.distanceMiles = borderDistance;
+            }
+          }
+          target.features.push(geoFeature);
         });
         target.truncated = target.truncated || queried.truncated;
       } catch (error) {
@@ -2383,6 +2694,13 @@ function runSection408Screening_(project, districtResult, prefetched) {
     });
     Object.keys(targets).forEach(function(key) {
       var target = targets[key];
+      if (target.features.length > 1) {
+        target.features.sort(function(a, b) {
+          var da = typeof a.distanceMiles === "number" && isFinite(a.distanceMiles) ? a.distanceMiles : Infinity;
+          var db = typeof b.distanceMiles === "number" && isFinite(b.distanceMiles) ? b.distanceMiles : Infinity;
+          return da - db;
+        });
+      }
       result.features = result.features.concat(target.features);
       result.truncated = result.truncated || target.truncated;
       target.districts.forEach(function(district) {
@@ -2402,8 +2720,12 @@ function runSection408Screening_(project, districtResult, prefetched) {
     if (errors.length) {
       result.status = "ERROR";
       result.error = errors.join(" | ");
+    } else if (result.features.length) {
+      result.status = "YES";
+    } else if (result.districts.some(function(d) { return d.hasMappingProtocol === false; })) {
+      result.status = "NO MAPPING PROTOCOL";
     } else {
-      result.status = result.features.length ? "YES" : "NO";
+      result.status = "NO";
     }
   } catch (error) {
     result.status = "ERROR";

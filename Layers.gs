@@ -22,6 +22,57 @@ var NEPA_LAYER_REGISTRY = {
       { name: "LRP LPP Buffers - Non-Federal Projects", source: "https://services.arcgis.com/8ZiUs9IP9l5T3fyU/ArcGIS/rest/services/USACE_LRP_LPP_Buffers/FeatureServer/1", fields: ["LFPP_Name"] }
     ]
   },
+  section408DistrictContacts: {
+    Huntington: {
+      name: "Huntington",
+      symbol: "LRH",
+      hasMappingProtocol: true,
+      email: "LRH-M-LRH404408@usace.army.mil"
+    },
+    Pittsburgh: {
+      name: "Pittsburgh",
+      symbol: "LRP",
+      hasMappingProtocol: true,
+      email: "dll-celrp-sec408@usace.army.mil"
+    },
+    Baltimore: {
+      name: "Baltimore",
+      symbol: "NAB",
+      hasMappingProtocol: false,
+      email: "nab-regulatory@usace.army.mil",
+      contactNote: "Baltimore District Section 408 Coordinator: Joseph.W.Chandler@usace.army.mil"
+    },
+    Louisville: {
+      name: "Louisville",
+      symbol: "LRL",
+      hasMappingProtocol: false,
+      email: "LRL.Sec408@usace.army.mil"
+    },
+    Norfolk: {
+      name: "Norfolk",
+      symbol: "NAO",
+      hasMappingProtocol: false,
+      email: "nao.section408@usace.army.mil"
+    },
+    Nashville: {
+      name: "Nashville",
+      symbol: "LRN",
+      hasMappingProtocol: false,
+      email: "regulatory.408@usace.army.mil"
+    },
+    Buffalo: {
+      name: "Buffalo",
+      symbol: "LRB",
+      hasMappingProtocol: false,
+      email: "LRB-408-404Submittals@usace.army.mil"
+    },
+    Philadelphia: {
+      name: "Philadelphia",
+      symbol: "NAP",
+      hasMappingProtocol: false,
+      email: "JuanCarlos.Corona@usace.army.mil"
+    }
+  },
   detailFields: {
     "USACE_Districts": ["district"],
     "County": ["county_name"],

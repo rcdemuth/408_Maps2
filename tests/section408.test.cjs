@@ -36,9 +36,10 @@ function harness(options = {}) {
         attributes: { OBJECTID: index + 1, district }
       }));
     } else if (options.match && url.includes(options.match)) {
-      features = (options.attributesList || [
+      const items = options.featuresList || (options.attributesList || [
         options.attributes || { OBJECTID: 7, NAME: "Test Project" }
       ]).map((attributes) => ({ attributes }));
+      features = items;
     }
     const objectIdFieldName = url.includes("Public_408_Map_Viewer_WFL1/FeatureServer/1/query")
       ? "FID" : "OBJECTID";
@@ -94,7 +95,8 @@ test("screens Huntington layers and MUR within five miles and lists matching fea
   assert.ok(queries.some((request) => request.url.includes("MUR_Project_Locations/FeatureServer/8/query")));
   assert.ok(queries.every((request) =>
     request.payload.distance === 5 && request.payload.units === "esriSRUnit_StatuteMile" &&
-    request.payload.returnGeometry === "false"
+    request.payload.returnGeometry === "true" &&
+    request.payload.geometryPrecision === "7"
   ));
   assert.ok(!queries.some((request) => request.url.includes("USACE_LRP_LPP_Buffers")));
   const report = reportOutput(h.context, result);
@@ -256,7 +258,7 @@ test("incomplete layer or district results never produce a clear finding", () =>
   assert.ok(!report.lines.some((line) => line.includes("No 408 concerns")));
   assert.equal(report.links.length, 0);
   assert.equal(h.context.runSection408Screening_(h.project, { status: "ERROR" }).status, "ERROR");
-  assert.equal(h.context.runSection408Screening_(h.project, h.district(["Baltimore"])).status, "ERROR");
+  assert.equal(h.context.runSection408Screening_(h.project, h.district([""])).status, "ERROR");
 });
 
 test("preserves found features but flags incomplete MUR metadata", () => {
@@ -685,5 +687,82 @@ test("degrades gracefully when all /server/ retries and proxy failovers fail wit
   assert.ok(report.lines.some((line) => line.includes("CHECK MANUALLY:") && line.includes("Land Parcel Area: Temporarily unavailable (HTTP 503)")));
   assert.ok(report.lines.some((line) => line.includes("NLD Public - Leveed Areas:")));
 });
+
+test("lists project border distance in miles to two decimal places for each identified 408 feature and includes NO EMAILS disclaimer", () => {
+  // Project boundary: polygon covering [-81.01, 38.00] to [-81.00, 38.01]
+  // Feature 1: Point ~4.07 miles east of east edge (-81.00, 38.005)
+  // Using spherical delta: dLon = dMiles / (3958.761316 * cos(38.005 deg)) * 180/pi
+  const cosLat = Math.cos(38.005 * (Math.PI / 180));
+  const degPerMileLon = 180 / (Math.PI * 3958.761316 * cosLat);
+  const damLon = -81.0 + 4.07 * degPerMileLon;
+
+  const h = harness({
+    match: "National_Inventory_of_Dams_Public_Service/FeatureServer/0",
+    featuresList: [
+      {
+        attributes: { OBJECTID: 1, NIDID: "WV001", NAME: "Beaver Dam" },
+        geometry: { x: damLon, y: 38.005 }
+      },
+      {
+        attributes: { OBJECTID: 2, NIDID: "WV002", NAME: "Adjacent Dam" },
+        geometry: { x: -81.005, y: 38.005 } // Inside project polygon => 0.00 miles
+      }
+    ]
+  });
+  const polyProject = {
+    features: [{
+      type: "Feature",
+      geometry: {
+        type: "Polygon",
+        coordinates: [[[-81.01, 38.0], [-81.0, 38.0], [-81.0, 38.01], [-81.01, 38.01], [-81.01, 38.0]]]
+      }
+    }]
+  };
+
+  const result = h.context.runSection408Screening_(polyProject, h.district(["Huntington"]));
+  assert.equal(result.status, "YES");
+
+  const nidFeatures = result.districts[0].matches[0].features;
+  assert.equal(nidFeatures.length, 2);
+  // Nearest sorted first
+  assert.equal(nidFeatures[0].properties.NAME, "Adjacent Dam");
+  assert.equal(nidFeatures[0].distanceMiles, 0);
+  assert.equal(nidFeatures[1].properties.NAME, "Beaver Dam");
+  assert.ok(Math.abs(nidFeatures[1].distanceMiles - 4.07) < 0.01);
+
+  const report = reportOutput(h.context, result);
+  assert.ok(report.lines.includes("DISCLAIMER: NO EMAILS ARE SENT FOR 408 SCREENINGS"));
+  assert.ok(report.lines.some((line) => line.includes("Adjacent Dam") && line.endsWith(" - 0.00 miles")));
+  assert.ok(report.lines.some((line) => line.includes("Beaver Dam") && line.endsWith(" - 4.07 miles")));
+
+  const indexHtml = fs.readFileSync(path.join(__dirname, "..", "Index.html"), "utf8");
+  assert.ok(indexHtml.includes("NO EMAILS ARE SENT FOR 408 SCREENINGS"));
+});
+
+test("skips Section 408 mapping queries for unmapped districts (e.g. Baltimore/Louisville) and states email recipient in report", () => {
+  const h = harness();
+  const result = h.context.runSection408Screening_(h.project, h.district(["Baltimore"]));
+  assert.equal(result.status, "NO MAPPING PROTOCOL");
+  assert.equal(result.districts.length, 1);
+  assert.equal(result.districts[0].name, "Baltimore");
+  assert.equal(result.districts[0].hasMappingProtocol, false);
+  // Zero Section 408 ArcGIS queries executed for an unmapped district
+  const queries = h.requests.filter((request) => request.payload && request.payload.geometry);
+  assert.equal(queries.length, 0);
+
+  const report = reportOutput(h.context, result);
+  assert.ok(report.lines.includes("DISCLAIMER: NO EMAILS ARE SENT FOR 408 SCREENINGS"));
+  assert.ok(report.lines.some((line) => line.includes("does not have a Section 408 mapping protocol") && line.includes("Mapping process skipped")));
+  assert.ok(report.lines.some((line) => line.includes("nab-regulatory@usace.army.mil")));
+
+  // Louisville also skips queries cleanly and outputs official LRL email
+  const hLrl = harness();
+  const lrlResult = hLrl.context.runSection408Screening_(hLrl.project, hLrl.district(["Louisville"]));
+  assert.equal(lrlResult.status, "NO MAPPING PROTOCOL");
+  assert.equal(hLrl.requests.filter((r) => r.payload && r.payload.geometry).length, 0);
+  const lrlReport = reportOutput(hLrl.context, lrlResult);
+  assert.ok(lrlReport.lines.some((line) => line.includes("LRL.Sec408@usace.army.mil")));
+});
+
 
 
