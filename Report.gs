@@ -870,8 +870,6 @@ function appendSection408Report_(builder, result, options) {
             url: hLinkUrl
           }]
         });
-        builder.addParagraph("Huntington District Instructions:", "NORMAL_TEXT", 10, false, { indentStart: 14.4 });
-        builder.addParagraph("HAHA Good Luck", "NORMAL_TEXT", 10, false, { indentStart: 23.4 });
       } else {
         var pPrefix = "No 408 concerns within 5 miles, print maps from: ";
         var pLink1Text = "Pittsburgh District Local Protection Project Buffer Map";
